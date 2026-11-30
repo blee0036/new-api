@@ -15,6 +15,7 @@ import (
 	common2 "github.com/QuantumNous/new-api/common"
 	appconstant "github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/logger"
+	"github.com/QuantumNous/new-api/pkg/trafficaudit"
 	"github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relay/helper"
@@ -567,6 +568,13 @@ func doRequest(c *gin.Context, req *http.Request, info *common.RelayInfo) (*http
 	}
 
 	common2.SetContextKey(c, appconstant.ContextKeyUpstreamRequestOrigin, req.URL.Scheme+"://"+req.URL.Host)
+	auditCall := trafficaudit.BeginUpstream(c, req, trafficaudit.UpstreamTarget{
+		Attempt:       info.RetryIndex,
+		ChannelID:     info.ChannelId,
+		ChannelType:   info.ChannelType,
+		ChannelName:   common2.GetContextKeyString(c, appconstant.ContextKeyChannelName),
+		UpstreamModel: info.UpstreamModelName,
+	})
 	resp, err := relayClient.Do(req)
 	if err != nil {
 		// A url.Error quotes the request URL, whose query may carry a
@@ -576,12 +584,15 @@ func doRequest(c *gin.Context, req *http.Request, info *common.RelayInfo) (*http
 		if errors.As(err, &urlErr) && urlErr.Err != nil {
 			reason = fmt.Sprintf("%s %s: %v", urlErr.Op, req.URL.Host, urlErr.Err)
 		}
+		auditCall.Fail(reason)
 		logger.LogError(c, common2.LogText("do request failed: %s", reason))
 		return nil, types.NewError(err, types.ErrorCodeDoRequestFailed, types.ErrOptionWithHideErrMsg("upstream error: do request failed"))
 	}
 	if resp == nil {
+		auditCall.Fail("resp is nil")
 		return nil, errors.New("resp is nil")
 	}
+	auditCall.Respond(resp)
 	if common2.DebugEnabled {
 		policy := service.NormalizeHTTPTransportPolicy(info.ChannelSetting)
 		logger.LogDebug(c, "http transport negotiated: host=%s protocol=%s shards=%d policy=%s negotiated=%s",

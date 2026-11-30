@@ -110,6 +110,11 @@ const OPERATIONS_SECTIONS = [
             settings['log_setting.max_range_days'] ?? 365,
           'system_task_setting.retention_days':
             settings['system_task_setting.retention_days'] ?? 30,
+          'traffic_audit_setting.enabled': Boolean(
+            settings['traffic_audit_setting.enabled']
+          ),
+          'traffic_audit_setting.retention_days':
+            settings['traffic_audit_setting.retention_days'] ?? 30,
         }}
       />
     ),

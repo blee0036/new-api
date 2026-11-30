@@ -57,6 +57,10 @@ const logSettingsSchema = z.object({
   system_task_setting: z.object({
     retention_days: z.number().int().min(1),
   }),
+  traffic_audit_setting: z.object({
+    enabled: z.boolean(),
+    retention_days: z.number().int().min(0).max(36500),
+  }),
 })
 
 type LogSettingsFormValues = z.infer<typeof logSettingsSchema>
@@ -67,6 +71,8 @@ type LogSettingsSectionProps = {
     'log_setting.user_export_enabled': boolean
     'log_setting.max_range_days': number
     'system_task_setting.retention_days': number
+    'traffic_audit_setting.enabled': boolean
+    'traffic_audit_setting.retention_days': number
   }
 }
 
@@ -76,6 +82,7 @@ export function LogSettingsSection(props: LogSettingsSectionProps) {
   const recordingTitleId = useId()
   const searchTitleId = useId()
   const taskHistoryTitleId = useId()
+  const trafficAuditTitleId = useId()
   const formDefaults = useMemo<LogSettingsFormValues>(
     () => ({
       LogConsumeEnabled: props.defaultValues.LogConsumeEnabled,
@@ -87,6 +94,11 @@ export function LogSettingsSection(props: LogSettingsSectionProps) {
       system_task_setting: {
         retention_days:
           props.defaultValues['system_task_setting.retention_days'],
+      },
+      traffic_audit_setting: {
+        enabled: props.defaultValues['traffic_audit_setting.enabled'],
+        retention_days:
+          props.defaultValues['traffic_audit_setting.retention_days'],
       },
     }),
     [props.defaultValues]
@@ -111,6 +123,11 @@ export function LogSettingsSection(props: LogSettingsSectionProps) {
       [
         'system_task_setting.retention_days',
         values.system_task_setting.retention_days,
+      ],
+      ['traffic_audit_setting.enabled', values.traffic_audit_setting.enabled],
+      [
+        'traffic_audit_setting.retention_days',
+        values.traffic_audit_setting.retention_days,
       ],
     ] as const
     for (const [key, value] of changes) {
@@ -159,6 +176,68 @@ export function LogSettingsSection(props: LogSettingsSectionProps) {
                 </SettingsSwitchItem>
               )}
             />
+          </div>
+
+          <Separator />
+
+          <div
+            role='group'
+            aria-labelledby={trafficAuditTitleId}
+            className='flex min-w-0 flex-col gap-4'
+          >
+            <h4 id={trafficAuditTitleId} className='font-medium'>
+              {t('Traffic audit')}
+            </h4>
+            <SettingsFormGrid>
+              <FormField
+                control={form.control}
+                name='traffic_audit_setting.enabled'
+                render={({ field }) => (
+                  <SettingsSwitchItem>
+                    <SettingsSwitchContent>
+                      <FormLabel>{t('Record full relay traffic')}</FormLabel>
+                      <FormDescription>
+                        {t(
+                          'Writes every relay request in full to hourly files in the traffic-audit folder of the server log directory: the client request, each upstream request and response with its request ID, and the reply to the client. Tokens and keys are masked; prompts and outputs are kept as is, so restrict access to these files.'
+                        )}
+                      </FormDescription>
+                    </SettingsSwitchContent>
+                    <FormControl>
+                      <Switch
+                        checked={field.value}
+                        onCheckedChange={field.onChange}
+                      />
+                    </FormControl>
+                    <FormMessage />
+                  </SettingsSwitchItem>
+                )}
+              />
+              <FormField
+                control={form.control}
+                name='traffic_audit_setting.retention_days'
+                render={({ field }) => (
+                  <FormItem>
+                    <FormLabel>{t('Keep audit files for (days)')}</FormLabel>
+                    <FormControl>
+                      <Input
+                        type='number'
+                        min={0}
+                        max={36500}
+                        step={1}
+                        placeholder='30'
+                        {...safeNumberFieldProps(field)}
+                      />
+                    </FormControl>
+                    <FormDescription>
+                      {t(
+                        'Files of past hours are compressed with gzip. Files older than this are deleted automatically; 0 keeps them forever.'
+                      )}
+                    </FormDescription>
+                    <FormMessage />
+                  </FormItem>
+                )}
+              />
+            </SettingsFormGrid>
           </div>
 
           <Separator />

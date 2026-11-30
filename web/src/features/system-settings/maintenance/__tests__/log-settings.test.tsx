@@ -45,6 +45,8 @@ function Fixture() {
             'log_setting.user_export_enabled': true,
             'log_setting.max_range_days': 30,
             'system_task_setting.retention_days': 30,
+            'traffic_audit_setting.enabled': false,
+            'traffic_audit_setting.retention_days': 30,
           }}
         />
       </SettingsPageProvider>
@@ -86,6 +88,7 @@ test('the page shows the log modules in order, each with its own controls', asyn
     screen.getAllByRole('heading', { level: 4 }).map((h) => h.textContent)
   ).toEqual([
     'Log recording',
+    'Traffic audit',
     'Log search and export',
     'System task records',
     'Clean history logs',
@@ -96,6 +99,15 @@ test('the page shows the log modules in order, each with its own controls', asyn
   expect(
     within(recording).getByRole('switch', { name: 'Record quota usage' })
   ).toBeVisible()
+  const audit = screen.getByRole('group', { name: 'Traffic audit' })
+  expect(
+    within(audit).getByRole('switch', { name: 'Record full relay traffic' })
+  ).not.toBeChecked()
+  expect(
+    within(audit).getByRole('spinbutton', {
+      name: 'Keep audit files for (days)',
+    })
+  ).toHaveValue(30)
   const search = screen.getByRole('group', { name: 'Log search and export' })
   expect(
     within(search).getByRole('switch', { name: 'Allow users to export logs' })
@@ -210,5 +222,35 @@ test('the task retention saves whole days and rejects less than one day', async 
   expect(api.put).toHaveBeenCalledWith('/api/option/', {
     key: 'system_task_setting.retention_days',
     value: 7,
+  })
+})
+
+test('turning on the traffic audit saves the switch and its retention, and a negative retention is rejected', async () => {
+  const user = userEvent.setup()
+  await renderSettings()
+  const audit = screen.getByRole('group', { name: 'Traffic audit' })
+  const retention = within(audit).getByRole('spinbutton', {
+    name: 'Keep audit files for (days)',
+  })
+  const save = screen.getByRole('button', { name: 'Save log settings' })
+
+  await user.click(
+    within(audit).getByRole('switch', { name: 'Record full relay traffic' })
+  )
+  fireEvent.change(retention, { target: { value: '-1' } })
+  await user.click(save)
+  await waitFor(() => expect(retention).toHaveAttribute('aria-invalid', 'true'))
+  expect(api.put).not.toHaveBeenCalled()
+
+  fireEvent.change(retention, { target: { value: '0' } })
+  await user.click(save)
+  await waitFor(() => expect(api.put).toHaveBeenCalledTimes(2))
+  expect(api.put).toHaveBeenCalledWith('/api/option/', {
+    key: 'traffic_audit_setting.enabled',
+    value: true,
+  })
+  expect(api.put).toHaveBeenCalledWith('/api/option/', {
+    key: 'traffic_audit_setting.retention_days',
+    value: 0,
   })
 })
