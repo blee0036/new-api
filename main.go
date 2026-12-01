@@ -172,8 +172,10 @@ func main() {
 	// all currently alive nodes in multi-instance deployments.
 	service.StartSystemInstanceReporter()
 
-	// Traffic audit files: hourly rotation, compression and retention.
+	// Traffic audit files: rotation, compression and cleanup.
 	trafficaudit.Start()
+	// Server log files: automatic cleanup by age and total size.
+	logger.StartLogFileCleanup()
 
 	// Wire task polling adaptor factory (breaks service -> relay import cycle).
 	// Must run before the system task runner starts: the async_task_poll handler

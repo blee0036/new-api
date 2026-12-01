@@ -60,6 +60,12 @@ const logSettingsSchema = z.object({
   traffic_audit_setting: z.object({
     enabled: z.boolean(),
     retention_days: z.number().int().min(0).max(36500),
+    max_file_size_mb: z.number().int().min(0).max(1048576),
+    max_total_size_gb: z.number().int().min(0).max(1048576),
+  }),
+  server_log_setting: z.object({
+    retention_days: z.number().int().min(0).max(36500),
+    max_total_size_gb: z.number().int().min(0).max(1048576),
   }),
 })
 
@@ -73,6 +79,10 @@ type LogSettingsSectionProps = {
     'system_task_setting.retention_days': number
     'traffic_audit_setting.enabled': boolean
     'traffic_audit_setting.retention_days': number
+    'traffic_audit_setting.max_file_size_mb': number
+    'traffic_audit_setting.max_total_size_gb': number
+    'server_log_setting.retention_days': number
+    'server_log_setting.max_total_size_gb': number
   }
 }
 
@@ -99,6 +109,16 @@ export function LogSettingsSection(props: LogSettingsSectionProps) {
         enabled: props.defaultValues['traffic_audit_setting.enabled'],
         retention_days:
           props.defaultValues['traffic_audit_setting.retention_days'],
+        max_file_size_mb:
+          props.defaultValues['traffic_audit_setting.max_file_size_mb'],
+        max_total_size_gb:
+          props.defaultValues['traffic_audit_setting.max_total_size_gb'],
+      },
+      server_log_setting: {
+        retention_days:
+          props.defaultValues['server_log_setting.retention_days'],
+        max_total_size_gb:
+          props.defaultValues['server_log_setting.max_total_size_gb'],
       },
     }),
     [props.defaultValues]
@@ -128,6 +148,22 @@ export function LogSettingsSection(props: LogSettingsSectionProps) {
       [
         'traffic_audit_setting.retention_days',
         values.traffic_audit_setting.retention_days,
+      ],
+      [
+        'traffic_audit_setting.max_file_size_mb',
+        values.traffic_audit_setting.max_file_size_mb,
+      ],
+      [
+        'traffic_audit_setting.max_total_size_gb',
+        values.traffic_audit_setting.max_total_size_gb,
+      ],
+      [
+        'server_log_setting.retention_days',
+        values.server_log_setting.retention_days,
+      ],
+      [
+        'server_log_setting.max_total_size_gb',
+        values.server_log_setting.max_total_size_gb,
       ],
     ] as const
     for (const [key, value] of changes) {
@@ -237,6 +273,56 @@ export function LogSettingsSection(props: LogSettingsSectionProps) {
                   </FormItem>
                 )}
               />
+              <FormField
+                control={form.control}
+                name='traffic_audit_setting.max_file_size_mb'
+                render={({ field }) => (
+                  <FormItem>
+                    <FormLabel>{t('Start a new file after (MB)')}</FormLabel>
+                    <FormControl>
+                      <Input
+                        type='number'
+                        min={0}
+                        max={1048576}
+                        step={1}
+                        placeholder='0'
+                        {...safeNumberFieldProps(field)}
+                      />
+                    </FormControl>
+                    <FormDescription>
+                      {t(
+                        'A file that reaches this size is compressed within a minute and writing goes on in a new file of the same hour. 0 splits files by hour only.'
+                      )}
+                    </FormDescription>
+                    <FormMessage />
+                  </FormItem>
+                )}
+              />
+              <FormField
+                control={form.control}
+                name='traffic_audit_setting.max_total_size_gb'
+                render={({ field }) => (
+                  <FormItem>
+                    <FormLabel>{t('Total size limit (GB)')}</FormLabel>
+                    <FormControl>
+                      <Input
+                        type='number'
+                        min={0}
+                        max={1048576}
+                        step={1}
+                        placeholder='0'
+                        {...safeNumberFieldProps(field)}
+                      />
+                    </FormControl>
+                    <FormDescription>
+                      {t(
+                        'When the traffic-audit folder takes more than this, its oldest compressed files are deleted, whichever node wrote them. 0 sets no limit.'
+                      )}
+                    </FormDescription>
+                    <FormMessage />
+                  </FormItem>
+                )}
+              />
             </SettingsFormGrid>
           </div>
 
@@ -338,15 +424,68 @@ export function LogSettingsSection(props: LogSettingsSectionProps) {
             </SettingsFormGrid>
           </div>
         </SettingsForm>
+
+        <Separator />
+
+        <HistoryLogCleanup />
+
+        <Separator />
+
+        <ServerLogFiles>
+          <SettingsFormGrid>
+            <FormField
+              control={form.control}
+              name='server_log_setting.retention_days'
+              render={({ field }) => (
+                <FormItem>
+                  <FormLabel>{t('Keep log files for (days)')}</FormLabel>
+                  <FormControl>
+                    <Input
+                      type='number'
+                      min={0}
+                      max={36500}
+                      step={1}
+                      placeholder='0'
+                      {...safeNumberFieldProps(field)}
+                    />
+                  </FormControl>
+                  <FormDescription>
+                    {t(
+                      'Log files not written to for longer than this are deleted automatically. 0 keeps them.'
+                    )}
+                  </FormDescription>
+                  <FormMessage />
+                </FormItem>
+              )}
+            />
+            <FormField
+              control={form.control}
+              name='server_log_setting.max_total_size_gb'
+              render={({ field }) => (
+                <FormItem>
+                  <FormLabel>{t('Total size limit (GB)')}</FormLabel>
+                  <FormControl>
+                    <Input
+                      type='number'
+                      min={0}
+                      max={1048576}
+                      step={1}
+                      placeholder='0'
+                      {...safeNumberFieldProps(field)}
+                    />
+                  </FormControl>
+                  <FormDescription>
+                    {t(
+                      'When the log files take more than this, the least recently written ones are deleted automatically, except the file in use. 0 sets no limit.'
+                    )}
+                  </FormDescription>
+                  <FormMessage />
+                </FormItem>
+              )}
+            />
+          </SettingsFormGrid>
+        </ServerLogFiles>
       </Form>
-
-      <Separator />
-
-      <HistoryLogCleanup />
-
-      <Separator />
-
-      <ServerLogFiles />
     </SettingsSection>
   )
 }

@@ -7,6 +7,8 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -37,6 +39,110 @@ func GetCurrentLogPath() string {
 	currentLogPathMu.RLock()
 	defer currentLogPathMu.RUnlock()
 	return currentLogPath
+}
+
+// LogFileInfo is a server log file in the log directory.
+type LogFileInfo struct {
+	Name    string    `json:"name"`
+	Size    int64     `json:"size"`
+	ModTime time.Time `json:"mod_time"`
+}
+
+// ListLogFiles returns the server log files in the log directory, the newest
+// name first.
+func ListLogFiles() ([]LogFileInfo, error) {
+	if *common.LogDir == "" {
+		return nil, nil
+	}
+	entries, err := os.ReadDir(*common.LogDir)
+	if err != nil {
+		return nil, err
+	}
+	var files []LogFileInfo
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		name := entry.Name()
+		if !strings.HasPrefix(name, "oneapi-") || !strings.HasSuffix(name, ".log") {
+			continue
+		}
+		info, err := entry.Info()
+		if err != nil {
+			continue
+		}
+		files = append(files, LogFileInfo{
+			Name:    name,
+			Size:    info.Size(),
+			ModTime: info.ModTime(),
+		})
+	}
+	slices.SortFunc(files, func(a, b LogFileInfo) int {
+		return strings.Compare(b.Name, a.Name)
+	})
+	return files, nil
+}
+
+// RemoveOldLogFiles deletes the server log files not written to for longer
+// than retentionDays, and then the least recently written ones while the log
+// files take more than maxTotalBytes. The file this process writes is never
+// deleted. A limit of 0 turns its rule off.
+func RemoveOldLogFiles(now time.Time, retentionDays int, maxTotalBytes int64) {
+	if retentionDays <= 0 && maxTotalBytes <= 0 {
+		return
+	}
+	files, err := ListLogFiles()
+	if err != nil {
+		common.SysError(common.LogText("server log cleanup failed: %s", err.Error()))
+		return
+	}
+	slices.SortFunc(files, func(a, b LogFileInfo) int {
+		return a.ModTime.Compare(b.ModTime)
+	})
+	var total int64
+	for _, file := range files {
+		total += file.Size
+	}
+	cutoff := now.AddDate(0, 0, -retentionDays)
+	activeLogPath := GetCurrentLogPath()
+	removed := 0
+	for _, file := range files {
+		expired := retentionDays > 0 && file.ModTime.Before(cutoff)
+		oversized := maxTotalBytes > 0 && total > maxTotalBytes
+		if !expired && !oversized {
+			break
+		}
+		path := filepath.Join(*common.LogDir, file.Name)
+		if path == activeLogPath {
+			continue
+		}
+		if err := os.Remove(path); err != nil {
+			common.SysError(common.LogText("server log cleanup failed: %s", err.Error()))
+			continue
+		}
+		total -= file.Size
+		removed++
+	}
+	if removed > 0 {
+		common.SysLog(common.LogText("removed %d old server log files", removed))
+	}
+}
+
+// StartLogFileCleanup applies the server log setting's cleanup rules now and
+// then every 10 minutes.
+func StartLogFileCleanup() {
+	if *common.LogDir == "" {
+		return
+	}
+	gopool.Go(func() {
+		ticker := time.NewTicker(10 * time.Minute)
+		defer ticker.Stop()
+		for {
+			setting := operation_setting.GetServerLogSetting()
+			RemoveOldLogFiles(time.Now(), setting.RetentionDays, int64(setting.MaxTotalSizeGB)<<30)
+			<-ticker.C
+		}
+	})
 }
 
 func SetupLogger() {

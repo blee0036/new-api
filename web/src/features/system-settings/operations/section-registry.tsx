@@ -115,6 +115,14 @@ const OPERATIONS_SECTIONS = [
           ),
           'traffic_audit_setting.retention_days':
             settings['traffic_audit_setting.retention_days'] ?? 30,
+          'traffic_audit_setting.max_file_size_mb':
+            settings['traffic_audit_setting.max_file_size_mb'] ?? 0,
+          'traffic_audit_setting.max_total_size_gb':
+            settings['traffic_audit_setting.max_total_size_gb'] ?? 0,
+          'server_log_setting.retention_days':
+            settings['server_log_setting.retention_days'] ?? 0,
+          'server_log_setting.max_total_size_gb':
+            settings['server_log_setting.max_total_size_gb'] ?? 0,
         }}
       />
     ),

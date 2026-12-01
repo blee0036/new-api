@@ -285,6 +285,9 @@ func validateOptionValue(key string, value string) error {
 	if err := operation_setting.ValidateTrafficAuditOption(key, value); err != nil {
 		return err
 	}
+	if err := operation_setting.ValidateServerLogOption(key, value); err != nil {
+		return err
+	}
 	if key == "MaxTokenAutoGroups" {
 		return setting.ValidateMaxTokenAutoGroups(value)
 	}

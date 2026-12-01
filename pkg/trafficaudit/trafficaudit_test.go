@@ -50,10 +50,14 @@ func writeFile(t *testing.T, dir, name, content string) {
 	require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600))
 }
 
+func fixedLimits(limits operation_setting.TrafficAuditLimits) func() operation_setting.TrafficAuditLimits {
+	return func() operation_setting.TrafficAuditLimits { return limits }
+}
+
 func TestWriterCompressesPastHourAndKeepsCurrentHourPlain(t *testing.T) {
 	dir := t.TempDir()
 	now := time.Date(2026, 11, 30, 14, 59, 0, 0, time.Local)
-	writer := trafficaudit.NewWriter(dir, "node-a", func() time.Time { return now }, func() int { return 0 })
+	writer := trafficaudit.NewWriter(dir, "node-a", func() time.Time { return now }, fixedLimits(operation_setting.TrafficAuditLimits{}))
 
 	require.NoError(t, writer.Write([]byte(`{"n":1}`)))
 	now = now.Add(2 * time.Minute)
@@ -67,13 +71,31 @@ func TestWriterCompressesPastHourAndKeepsCurrentHourPlain(t *testing.T) {
 	assert.NoFileExists(t, filepath.Join(dir, "traffic-audit-node-a-2026113014.jsonl.compressing"))
 }
 
+func TestWriterStartsNewFileWithinHourAtSizeLimit(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Date(2026, 11, 30, 14, 10, 0, 0, time.Local)
+	// Each line takes 8 bytes with its newline, so two fit in 20 bytes.
+	writer := trafficaudit.NewWriter(dir, "node-a", func() time.Time { return now }, fixedLimits(operation_setting.TrafficAuditLimits{MaxFileBytes: 20}))
+
+	for _, line := range []string{`{"n":1}`, `{"n":2}`, `{"n":3}`, `{"n":4}`, `{"n":5}`} {
+		require.NoError(t, writer.Write([]byte(line)))
+	}
+	writer.Maintain()
+	writer.Close()
+
+	assert.Equal(t, "{\"n\":1}\n{\"n\":2}\n", readFile(t, filepath.Join(dir, "traffic-audit-node-a-2026113014.jsonl.gz")))
+	assert.Equal(t, "{\"n\":3}\n{\"n\":4}\n", readFile(t, filepath.Join(dir, "traffic-audit-node-a-2026113014.1.jsonl.gz")))
+	assert.Equal(t, "{\"n\":5}\n", readFile(t, filepath.Join(dir, "traffic-audit-node-a-2026113014.2.jsonl")))
+}
+
 func TestWriterCompressesOnlyThisNodesLeftovers(t *testing.T) {
 	dir := t.TempDir()
 	writeFile(t, dir, "traffic-audit-node-a-2026113010.jsonl", "ten\n")
 	writeFile(t, dir, "traffic-audit-node-a-2026113011.jsonl.compressing", "eleven\n")
 	writeFile(t, dir, "traffic-audit-node-a-2026113014.jsonl", "current\n")
 	writeFile(t, dir, "traffic-audit-node-a-b-2026113010.jsonl", "other node\n")
-	// The hour was compressed before and written again after the clock went back.
+	// An earlier version compressed the hour and wrote it again after the
+	// clock went back.
 	writeFile(t, dir, "traffic-audit-node-a-2026113012.jsonl", "twelve again\n")
 	var earlier bytes.Buffer
 	zw := gzip.NewWriter(&earlier)
@@ -83,44 +105,64 @@ func TestWriterCompressesOnlyThisNodesLeftovers(t *testing.T) {
 	writeFile(t, dir, "traffic-audit-node-a-2026113012.jsonl.gz", earlier.String())
 
 	now := time.Date(2026, 11, 30, 14, 30, 0, 0, time.Local)
-	writer := trafficaudit.NewWriter(dir, "node-a", func() time.Time { return now }, func() int { return 0 })
+	writer := trafficaudit.NewWriter(dir, "node-a", func() time.Time { return now }, fixedLimits(operation_setting.TrafficAuditLimits{}))
 	writer.Maintain()
+	// The file the stopped process wrote this hour is never written again.
+	require.NoError(t, writer.Write([]byte("restarted")))
 	writer.Close()
 
 	assert.Equal(t, "ten\n", readFile(t, filepath.Join(dir, "traffic-audit-node-a-2026113010.jsonl.gz")))
 	assert.Equal(t, "eleven\n", readFile(t, filepath.Join(dir, "traffic-audit-node-a-2026113011.jsonl.gz")))
 	assert.Equal(t, "twelve\ntwelve again\n", readFile(t, filepath.Join(dir, "traffic-audit-node-a-2026113012.jsonl.gz")))
-	assert.Equal(t, "current\n", readFile(t, filepath.Join(dir, "traffic-audit-node-a-2026113014.jsonl")))
+	assert.Equal(t, "current\n", readFile(t, filepath.Join(dir, "traffic-audit-node-a-2026113014.jsonl.gz")))
+	assert.Equal(t, "restarted\n", readFile(t, filepath.Join(dir, "traffic-audit-node-a-2026113014.1.jsonl")))
 	assert.Equal(t, "other node\n", readFile(t, filepath.Join(dir, "traffic-audit-node-a-b-2026113010.jsonl")))
 }
 
-func TestWriterRemovesCompressedFilesPastRetention(t *testing.T) {
+func TestWriterRemovesCompressedFilesPastRetentionOrSizeLimit(t *testing.T) {
 	files := []string{
 		"traffic-audit-node-a-2026112913.jsonl.gz",
 		"traffic-audit-node-a-2026112914.jsonl.gz",
 		"traffic-audit-node-b-2026112001.jsonl.gz",
 		"traffic-audit-node-a-2026113013.jsonl.gz",
+		"traffic-audit-node-a-2026113013.1.jsonl.gz",
+		// Another node's file in progress counts toward the size limit but
+		// is never removed.
+		"traffic-audit-node-b-2026113014.jsonl",
 	}
 	tests := []struct {
-		name string
-		days int
-		kept []string
+		name   string
+		limits operation_setting.TrafficAuditLimits
+		kept   []string
 	}{
-		{name: "zero days keeps every file", days: 0, kept: files},
+		{name: "no limits keep every file", kept: files},
 		{
-			name: "one day removes hours that ended a day ago, of any node",
-			days: 1,
-			kept: []string{"traffic-audit-node-a-2026112914.jsonl.gz", "traffic-audit-node-a-2026113013.jsonl.gz"},
+			name:   "one day removes hours that ended a day ago, of any node",
+			limits: operation_setting.TrafficAuditLimits{RetentionDays: 1},
+			kept: []string{
+				"traffic-audit-node-a-2026112914.jsonl.gz",
+				"traffic-audit-node-a-2026113013.jsonl.gz",
+				"traffic-audit-node-a-2026113013.1.jsonl.gz",
+				"traffic-audit-node-b-2026113014.jsonl",
+			},
+		},
+		{
+			name:   "size limit removes the oldest files of any node until the rest fit",
+			limits: operation_setting.TrafficAuditLimits{MaxTotalBytes: 250},
+			kept: []string{
+				"traffic-audit-node-a-2026113013.1.jsonl.gz",
+				"traffic-audit-node-b-2026113014.jsonl",
+			},
 		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			dir := t.TempDir()
 			for _, name := range files {
-				writeFile(t, dir, name, "")
+				writeFile(t, dir, name, strings.Repeat("x", 100))
 			}
 			now := time.Date(2026, 11, 30, 14, 30, 0, 0, time.Local)
-			writer := trafficaudit.NewWriter(dir, "node-a", func() time.Time { return now }, func() int { return tt.days })
+			writer := trafficaudit.NewWriter(dir, "node-a", func() time.Time { return now }, fixedLimits(tt.limits))
 			writer.Maintain()
 			writer.Close()
 

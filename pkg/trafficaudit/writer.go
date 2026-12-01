@@ -1,15 +1,21 @@
 // Package trafficaudit writes the traffic audit files: one JSON line per relay
 // request with the client request, every upstream call and the client
-// response in full, in hourly files under the server log directory. Files of
-// past hours are compressed with gzip and removed after the retention period.
+// response in full, in hourly files under the server log directory. A file
+// that reaches the size limit is followed by another one of the same hour.
+// Finished files are compressed with gzip and removed after the retention
+// period, or oldest first when the folder grows past its size limit.
 package trafficaudit
 
 import (
+	"cmp"
 	"compress/gzip"
 	"errors"
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -33,20 +39,52 @@ const (
 
 var errWriterClosed = errors.New("traffic audit writer is closed")
 
-// Writer appends records to the file of the current hour and compresses the
-// files of past hours. A file is named
-// traffic-audit-<node>-<YYYYMMDDHH>.jsonl, in the server's local time.
-type Writer struct {
-	dir           string
-	ownPrefix     string
-	now           func() time.Time
-	retentionDays func() int
+// fileNamePattern matches traffic-audit-<node>-<YYYYMMDDHH>[.<part>]<ext>.
+var fileNamePattern = regexp.MustCompile(`^traffic-audit-(.+)-(\d{10})(?:\.(\d+))?(\.jsonl(?:\.compressing|\.gz)?)$`)
 
-	mu         sync.Mutex
-	file       *os.File
-	hour       string
-	prunedHour string
-	closed     bool
+// auditFile is what the name of a traffic audit file tells.
+type auditFile struct {
+	node string
+	hour string
+	part int
+	ext  string
+}
+
+func parseFileName(name string) (auditFile, bool) {
+	match := fileNamePattern.FindStringSubmatch(name)
+	if match == nil {
+		return auditFile{}, false
+	}
+	if _, err := time.Parse(hourLayout, match[2]); err != nil {
+		return auditFile{}, false
+	}
+	file := auditFile{node: match[1], hour: match[2], ext: match[4]}
+	if match[3] != "" {
+		part, err := strconv.Atoi(match[3])
+		if err != nil {
+			return auditFile{}, false
+		}
+		file.part = part
+	}
+	return file, true
+}
+
+// Writer appends records to the file of the current hour and compresses the
+// finished files. The first file of an hour is named
+// traffic-audit-<node>-<YYYYMMDDHH>.jsonl, in the server's local time; the
+// files that follow it within the hour add .1, .2 and so on before .jsonl.
+type Writer struct {
+	dir    string
+	node   string
+	now    func() time.Time
+	limits func() operation_setting.TrafficAuditLimits
+
+	mu     sync.Mutex
+	file   *os.File
+	name   string
+	hour   string
+	size   int64
+	closed bool
 
 	stop chan struct{}
 	done chan struct{}
@@ -54,12 +92,13 @@ type Writer struct {
 
 // NewWriter returns a writer for dir. node names this process's files so
 // that nodes sharing a log directory never write or compress each other's.
-func NewWriter(dir, node string, now func() time.Time, retentionDays func() int) *Writer {
+// limits is read on every use, so a changed setting applies at once.
+func NewWriter(dir, node string, now func() time.Time, limits func() operation_setting.TrafficAuditLimits) *Writer {
 	return &Writer{
-		dir:           dir,
-		ownPrefix:     filePrefix + fileSafeNode(node) + "-",
-		now:           now,
-		retentionDays: retentionDays,
+		dir:    dir,
+		node:   fileSafeNode(node),
+		now:    now,
+		limits: limits,
 	}
 }
 
@@ -78,7 +117,9 @@ func fileSafeNode(node string) string {
 	return safe
 }
 
-// Write appends one record line to the file of the current hour.
+// Write appends one record line to the file of the current hour. It starts a
+// new file first when the hour changed or the line would take the file past
+// the size limit; a line larger than the limit gets a file of its own.
 func (w *Writer) Write(line []byte) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -86,22 +127,54 @@ func (w *Writer) Write(line []byte) error {
 		return errWriterClosed
 	}
 	hour := w.now().Format(hourLayout)
-	if w.file == nil || w.hour != hour {
+	maxBytes := w.limits().MaxFileBytes
+	full := maxBytes > 0 && w.size > 0 && w.size+int64(len(line))+1 > maxBytes
+	if w.file != nil && (w.hour != hour || full) {
 		w.closeFileLocked()
-		if err := os.MkdirAll(w.dir, 0o700); err != nil {
-			return err
-		}
-		file, err := os.OpenFile(filepath.Join(w.dir, w.ownPrefix+hour+plainExt), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
-		if err != nil {
-			return err
-		}
-		w.file, w.hour = file, hour
 	}
-	if _, err := w.file.Write(line); err != nil {
+	if w.file == nil {
+		if err := w.openLocked(hour); err != nil {
+			return err
+		}
+	}
+	written, err := w.file.Write(line)
+	w.size += int64(written)
+	if err != nil {
 		return err
 	}
-	_, err := w.file.Write([]byte{'\n'})
+	written, err = w.file.Write([]byte{'\n'})
+	w.size += int64(written)
 	return err
+}
+
+// openLocked starts a new file for hour, numbered after every file this node
+// already has for that hour, so that no file is written again once it was
+// closed: Maintain may be compressing it.
+func (w *Writer) openLocked(hour string) error {
+	if err := os.MkdirAll(w.dir, 0o700); err != nil {
+		return err
+	}
+	entries, err := os.ReadDir(w.dir)
+	if err != nil {
+		return err
+	}
+	part := 0
+	for _, entry := range entries {
+		file, ok := parseFileName(entry.Name())
+		if ok && file.node == w.node && file.hour == hour {
+			part = max(part, file.part+1)
+		}
+	}
+	name := filePrefix + w.node + "-" + hour + plainExt
+	if part > 0 {
+		name = filePrefix + w.node + "-" + hour + "." + strconv.Itoa(part) + plainExt
+	}
+	file, err := os.OpenFile(filepath.Join(w.dir, name), os.O_CREATE|os.O_EXCL|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return err
+	}
+	w.file, w.name, w.hour, w.size = file, name, hour, 0
+	return nil
 }
 
 func (w *Writer) closeFileLocked() {
@@ -111,26 +184,24 @@ func (w *Writer) closeFileLocked() {
 	if err := w.file.Close(); err != nil {
 		common.SysError(common.LogText("traffic audit write failed: %s", err.Error()))
 	}
-	w.file, w.hour = nil, ""
+	w.file, w.name, w.hour, w.size = nil, "", "", 0
 }
 
 // Maintain closes the file of a past hour, compresses this node's finished
-// files, including those an earlier process left behind, and once an hour
-// removes compressed files older than the retention period.
+// files, including those an earlier process left behind, and removes the
+// compressed files that are past the retention period or over the size limit
+// of the folder.
 func (w *Writer) Maintain() {
 	now := w.now()
-	current := now.Format(hourLayout)
 	w.mu.Lock()
 	if w.closed {
 		w.mu.Unlock()
 		return
 	}
-	if w.hour != current {
+	if w.hour != now.Format(hourLayout) {
 		w.closeFileLocked()
 	}
-	claimed := w.claimFinishedLocked(current)
-	prune := w.prunedHour != current
-	w.prunedHour = current
+	claimed := w.claimFinishedLocked()
 	w.mu.Unlock()
 
 	for _, path := range claimed {
@@ -138,16 +209,14 @@ func (w *Writer) Maintain() {
 			common.SysError(common.LogText("traffic audit compression failed: %s", err.Error()))
 		}
 	}
-	if prune {
-		w.prune(now)
-	}
+	w.prune(now)
 }
 
-// claimFinishedLocked renames this node's plain files of hours other than the
-// current one to .compressing, so that a later write to the same hour starts
-// a new file instead of growing one being compressed. It returns every
-// .compressing file, including those a stopped process left.
-func (w *Writer) claimFinishedLocked(current string) []string {
+// claimFinishedLocked renames this node's plain files, except the one being
+// written, to .compressing, so that each is compressed once even if the next
+// Maintain starts before compression ends. It returns every .compressing
+// file, including those a stopped process left.
+func (w *Writer) claimFinishedLocked() []string {
 	entries, err := os.ReadDir(w.dir)
 	if err != nil {
 		if !errors.Is(err, os.ErrNotExist) {
@@ -162,18 +231,19 @@ func (w *Writer) claimFinishedLocked(current string) []string {
 	var claimed []string
 	for _, entry := range entries {
 		name := entry.Name()
-		if entry.IsDir() || !strings.HasPrefix(name, w.ownPrefix) {
+		file, ok := parseFileName(name)
+		if entry.IsDir() || !ok || file.node != w.node {
 			continue
 		}
-		if _, ok := w.ownHour(name, compressingExt); ok {
+		if file.ext == compressingExt {
 			claimed = append(claimed, filepath.Join(w.dir, name))
 			continue
 		}
-		hour, ok := w.ownHour(name, plainExt)
-		if !ok || hour == current || names[strings.TrimSuffix(name, plainExt)+compressingExt] {
+		stem, plain := strings.CutSuffix(name, plainExt)
+		if !plain || name == w.name || names[stem+compressingExt] {
 			continue
 		}
-		target := filepath.Join(w.dir, strings.TrimSuffix(name, plainExt)+compressingExt)
+		target := filepath.Join(w.dir, stem+compressingExt)
 		if err := os.Rename(filepath.Join(w.dir, name), target); err != nil {
 			common.SysError(common.LogText("traffic audit compression failed: %s", err.Error()))
 			continue
@@ -183,28 +253,10 @@ func (w *Writer) claimFinishedLocked(current string) []string {
 	return claimed
 }
 
-// ownHour returns the hour of a file this node wrote with extension ext. The
-// hour must be exactly YYYYMMDDHH, so a node whose name extends this node's
-// name is not mistaken for it.
-func (w *Writer) ownHour(name, ext string) (string, bool) {
-	rest, ok := strings.CutPrefix(name, w.ownPrefix)
-	if !ok {
-		return "", false
-	}
-	hour, ok := strings.CutSuffix(rest, ext)
-	if !ok || len(hour) != len(hourLayout) {
-		return "", false
-	}
-	if _, err := time.Parse(hourLayout, hour); err != nil {
-		return "", false
-	}
-	return hour, true
-}
-
-// compressFile gzips a .compressing file into the .jsonl.gz of its hour and
-// removes it. When that .jsonl.gz already exists (the hour was written again,
-// as when the clock goes back), the data is appended as another gzip member;
-// gzip readers read concatenated members as one stream.
+// compressFile gzips a .compressing file into the .jsonl.gz of the same name
+// and removes it. When that .jsonl.gz already exists (an earlier version wrote
+// an hour again after the clock went back), the data is appended as another
+// gzip member; gzip readers read concatenated members as one stream.
 func compressFile(src string) error {
 	dst := strings.TrimSuffix(src, compressingExt) + gzipExt
 	if _, err := os.Stat(dst); err == nil {
@@ -257,11 +309,14 @@ func gzipInto(file *os.File, src string) error {
 	return file.Sync()
 }
 
-// prune removes compressed files, of any node, whose hour ended before the
-// retention period. A retention of 0 days keeps every file.
+// prune removes the compressed files, of any node, whose hour ended before
+// the retention period, and then the oldest ones while the traffic audit
+// files take more than the size limit. Files still being written or
+// compressed count toward the limit but are never removed. A limit of 0
+// turns its rule off.
 func (w *Writer) prune(now time.Time) {
-	days := w.retentionDays()
-	if days <= 0 {
+	limits := w.limits()
+	if limits.RetentionDays <= 0 && limits.MaxTotalBytes <= 0 {
 		return
 	}
 	entries, err := os.ReadDir(w.dir)
@@ -271,21 +326,61 @@ func (w *Writer) prune(now time.Time) {
 		}
 		return
 	}
-	cutoff := now.AddDate(0, 0, -days)
+	type archive struct {
+		name string
+		file auditFile
+		size int64
+	}
+	var archives []archive
+	var total int64
+	cutoff := now.AddDate(0, 0, -limits.RetentionDays)
 	for _, entry := range entries {
-		name := entry.Name()
-		stem, ok := strings.CutSuffix(name, gzipExt)
-		if entry.IsDir() || !ok || !strings.HasPrefix(name, filePrefix) || len(stem) < len(hourLayout) {
+		info, err := entry.Info()
+		if err != nil || !info.Mode().IsRegular() || !strings.HasPrefix(entry.Name(), filePrefix) {
 			continue
 		}
-		hour, err := time.ParseInLocation(hourLayout, stem[len(stem)-len(hourLayout):], now.Location())
-		if err != nil || hour.Add(time.Hour).After(cutoff) {
+		total += info.Size()
+		file, ok := parseFileName(entry.Name())
+		if !ok || file.ext != gzipExt {
 			continue
 		}
-		if err := os.Remove(filepath.Join(w.dir, name)); err != nil {
-			common.SysError(common.LogText("traffic audit cleanup failed: %s", err.Error()))
+		hour, err := time.ParseInLocation(hourLayout, file.hour, now.Location())
+		if err != nil {
+			continue
+		}
+		if limits.RetentionDays > 0 && !hour.Add(time.Hour).After(cutoff) {
+			if w.remove(entry.Name()) {
+				total -= info.Size()
+			}
+			continue
+		}
+		archives = append(archives, archive{name: entry.Name(), file: file, size: info.Size()})
+	}
+	if limits.MaxTotalBytes <= 0 || total <= limits.MaxTotalBytes {
+		return
+	}
+	slices.SortFunc(archives, func(a, b archive) int {
+		return cmp.Or(strings.Compare(a.file.hour, b.file.hour), cmp.Compare(a.file.part, b.file.part))
+	})
+	for _, archive := range archives {
+		if total <= limits.MaxTotalBytes {
+			return
+		}
+		if w.remove(archive.name) {
+			total -= archive.size
 		}
 	}
+}
+
+// remove deletes a compressed file and reports whether it is gone; another
+// node sharing the folder may have deleted it first.
+func (w *Writer) remove(name string) bool {
+	err := os.Remove(filepath.Join(w.dir, name))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		common.SysError(common.LogText("traffic audit cleanup failed: %s", err.Error()))
+		return false
+	}
+	return true
 }
 
 // start runs Maintain now and then every minute until Close.
@@ -308,8 +403,8 @@ func (w *Writer) start() {
 	}()
 }
 
-// Close stops maintenance and closes the current file. The file of the
-// current hour is compressed by the next process once its hour has passed.
+// Close stops maintenance and closes the current file, which the next process
+// compresses.
 func (w *Writer) Close() {
 	if w.stop != nil {
 		close(w.stop)
@@ -330,7 +425,7 @@ func Start() {
 	if *common.LogDir == "" {
 		return
 	}
-	w := NewWriter(filepath.Join(*common.LogDir, DirName), common.NodeName, time.Now, operation_setting.TrafficAuditRetentionDays)
+	w := NewWriter(filepath.Join(*common.LogDir, DirName), common.NodeName, time.Now, operation_setting.GetTrafficAuditLimits)
 	w.start()
 	if previous := activeWriter.Swap(w); previous != nil {
 		previous.Close()

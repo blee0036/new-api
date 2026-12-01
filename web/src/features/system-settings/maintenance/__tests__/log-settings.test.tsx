@@ -47,6 +47,10 @@ function Fixture() {
             'system_task_setting.retention_days': 30,
             'traffic_audit_setting.enabled': false,
             'traffic_audit_setting.retention_days': 30,
+            'traffic_audit_setting.max_file_size_mb': 0,
+            'traffic_audit_setting.max_total_size_gb': 0,
+            'server_log_setting.retention_days': 0,
+            'server_log_setting.max_total_size_gb': 0,
           }}
         />
       </SettingsPageProvider>
@@ -252,5 +256,64 @@ test('turning on the traffic audit saves the switch and its retention, and a neg
   expect(api.put).toHaveBeenCalledWith('/api/option/', {
     key: 'traffic_audit_setting.retention_days',
     value: 0,
+  })
+})
+
+test('the traffic audit file and total size limits save whole MB and GB', async () => {
+  const user = userEvent.setup()
+  await renderSettings()
+  const audit = screen.getByRole('group', { name: 'Traffic audit' })
+
+  fireEvent.change(
+    within(audit).getByRole('spinbutton', {
+      name: 'Start a new file after (MB)',
+    }),
+    { target: { value: '512' } }
+  )
+  fireEvent.change(
+    within(audit).getByRole('spinbutton', { name: 'Total size limit (GB)' }),
+    { target: { value: '200' } }
+  )
+  await user.click(screen.getByRole('button', { name: 'Save log settings' }))
+
+  await waitFor(() => expect(api.put).toHaveBeenCalledTimes(2))
+  expect(api.put).toHaveBeenCalledWith('/api/option/', {
+    key: 'traffic_audit_setting.max_file_size_mb',
+    value: 512,
+  })
+  expect(api.put).toHaveBeenCalledWith('/api/option/', {
+    key: 'traffic_audit_setting.max_total_size_gb',
+    value: 200,
+  })
+})
+
+test('the server log module saves its automatic cleanup with the log settings and rejects a negative age', async () => {
+  const user = userEvent.setup()
+  await renderSettings()
+  const server = screen.getByRole('group', { name: 'Server Log Management' })
+  const days = await within(server).findByRole('spinbutton', {
+    name: 'Keep log files for (days)',
+  })
+  const save = screen.getByRole('button', { name: 'Save log settings' })
+
+  fireEvent.change(days, { target: { value: '-1' } })
+  await user.click(save)
+  await waitFor(() => expect(days).toHaveAttribute('aria-invalid', 'true'))
+  expect(api.put).not.toHaveBeenCalled()
+
+  fireEvent.change(days, { target: { value: '14' } })
+  fireEvent.change(
+    within(server).getByRole('spinbutton', { name: 'Total size limit (GB)' }),
+    { target: { value: '20' } }
+  )
+  await user.click(save)
+  await waitFor(() => expect(api.put).toHaveBeenCalledTimes(2))
+  expect(api.put).toHaveBeenCalledWith('/api/option/', {
+    key: 'server_log_setting.retention_days',
+    value: 14,
+  })
+  expect(api.put).toHaveBeenCalledWith('/api/option/', {
+    key: 'server_log_setting.max_total_size_gb',
+    value: 20,
   })
 })
