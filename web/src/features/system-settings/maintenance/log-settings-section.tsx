@@ -234,7 +234,7 @@ export function LogSettingsSection(props: LogSettingsSectionProps) {
                       <FormLabel>{t('Record full relay traffic')}</FormLabel>
                       <FormDescription>
                         {t(
-                          'Writes every relay request in full to hourly files in the traffic-audit folder of the server log directory: the client request, each upstream request and response with its request ID, and the reply to the client. Tokens and keys are masked; prompts and outputs are kept as is, so restrict access to these files.'
+                          "Writes every relay request to hourly files in the traffic-audit folder of the server log directory: each upstream request and response in full with its request ID, the client's request headers, and the reply to the client without the headers and body it shares with the upstream response. The client's request body is kept only for requests that sent nothing upstream. Tokens and keys are masked; prompts and outputs are kept as is, so restrict access to these files."
                         )}
                       </FormDescription>
                     </SettingsSwitchContent>

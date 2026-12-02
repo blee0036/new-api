@@ -7776,7 +7776,7 @@
     "Workspaces": "ワークスペース",
     "Would this photo work as a phone wallpaper? Email the answer to alex@example.com, or call +14155550123 if anything is unclear.": "この写真はスマホの壁紙に向いていますか？ 回答は taro@example.com に送ってください。分からない点があれば +819012345678 に電話してください。",
     "Write value to the target field": "ターゲットフィールドに値を書き込む",
-    "Writes every relay request in full to hourly files in the traffic-audit folder of the server log directory: the client request, each upstream request and response with its request ID, and the reply to the client. Tokens and keys are masked; prompts and outputs are kept as is, so restrict access to these files.": "すべての中継リクエストを、サーバーログディレクトリの traffic-audit フォルダーにある時間単位のファイルへ完全に書き込みます。クライアントのリクエスト、各アップストリームのリクエストとレスポンス（リクエスト ID 付き）、クライアントへの応答が含まれます。トークンとキーはマスクされますが、プロンプトと出力はそのまま保存されるため、これらのファイルへのアクセスを制限してください。",
+    "Writes every relay request to hourly files in the traffic-audit folder of the server log directory: each upstream request and response in full with its request ID, the client's request headers, and the reply to the client without the headers and body it shares with the upstream response. The client's request body is kept only for requests that sent nothing upstream. Tokens and keys are masked; prompts and outputs are kept as is, so restrict access to these files.": "すべての中継リクエストを、サーバーログディレクトリの traffic-audit フォルダーにある時間単位のファイルへ書き込みます。各アップストリームのリクエストとレスポンスの全内容（リクエスト ID 付き）、クライアントのリクエストヘッダー、クライアントへの応答（アップストリームのレスポンスと同じヘッダーと本文を除く）が含まれます。クライアントのリクエスト本文は、アップストリームに何も送信しなかったリクエストの場合のみ保存されます。トークンとキーはマスクされますが、プロンプトと出力はそのまま保存されるため、これらのファイルへのアクセスを制限してください。",
     "x": "x",
     "xAI": "xAI",
     "Xinference": "Xinference",

@@ -1,7 +1,6 @@
 package trafficaudit_test
 
 import (
-	"bufio"
 	"bytes"
 	"compress/gzip"
 	"io"
@@ -190,17 +189,18 @@ type auditRecord struct {
 		Body    trafficaudit.Body `json:"body"`
 	} `json:"client_request"`
 	ClientResponse struct {
-		Body trafficaudit.Body `json:"body"`
+		Headers map[string]string `json:"headers"`
+		Body    trafficaudit.Body `json:"body"`
 	} `json:"client_response"`
 	UpstreamCalls []struct {
-		Attempt            int               `json:"attempt"`
-		ChannelID          int               `json:"channel_id"`
-		URL                string            `json:"url"`
-		RequestHeaders     map[string]string `json:"request_headers"`
-		RequestBody        trafficaudit.Body `json:"request_body"`
-		Status             int               `json:"status"`
-		UpstreamRequestIDs map[string]string `json:"upstream_request_ids"`
-		ResponseBody       trafficaudit.Body `json:"response_body"`
+		Attempt         int               `json:"attempt"`
+		ChannelID       int               `json:"channel_id"`
+		URL             string            `json:"url"`
+		RequestHeaders  map[string]string `json:"request_headers"`
+		RequestBody     trafficaudit.Body `json:"request_body"`
+		Status          int               `json:"status"`
+		ResponseHeaders map[string]string `json:"response_headers"`
+		ResponseBody    trafficaudit.Body `json:"response_body"`
 	} `json:"upstream_calls"`
 	UpstreamRequestIDs []string `json:"upstream_request_ids"`
 }
@@ -223,11 +223,12 @@ func TestTrafficAuditRecordsRelayRequestWithMaskedCredentials(t *testing.T) {
 	})
 
 	const (
-		tokenKey     = "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKL"
-		channelKey   = "azure-channel-secret-0123456789"
-		clientBody   = `{"model":"gpt-4o","messages":[{"role":"user","content":"你好"}]}`
-		upstreamBody = `{"messages":[{"role":"user","content":"你好"}],"max_tokens":16}`
-		upstreamSSE  = "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\ndata: [DONE]\n\n"
+		tokenKey      = "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKL"
+		channelKey    = "azure-channel-secret-0123456789"
+		clientBody    = `{"model":"gpt-4o","messages":[{"role":"user","content":"你好"}]}`
+		upstreamBody  = `{"messages":[{"role":"user","content":"你好"}],"max_tokens":16}`
+		upstreamSSE   = "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\ndata: [DONE]\n\n"
+		rejectedReply = `{"error":{"message":"model not found"}}`
 	)
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.Copy(io.Discard, r.Body)
@@ -258,12 +259,19 @@ func TestTrafficAuditRecordsRelayRequestWithMaskedCredentials(t *testing.T) {
 		answer, err := io.ReadAll(resp.Body)
 		require.NoError(t, err)
 		require.NoError(t, resp.Body.Close())
+		c.Header(common.RequestIdKey, "gateway-request-1")
 		c.Data(http.StatusOK, "text/event-stream", answer)
 	})
-	request := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(clientBody))
-	request.Header.Set("Authorization", "Bearer sk-"+tokenKey)
-	request.Header.Set("Content-Type", "application/json")
-	engine.ServeHTTP(httptest.NewRecorder(), request)
+	// A request turned away before any upstream call keeps its own body.
+	engine.POST("/v1/embeddings", middleware.TrafficAudit(), func(c *gin.Context) {
+		c.Data(http.StatusBadRequest, "application/json", []byte(rejectedReply))
+	})
+	for _, path := range []string{"/v1/chat/completions", "/v1/embeddings"} {
+		request := httptest.NewRequest(http.MethodPost, path, strings.NewReader(clientBody))
+		request.Header.Set("Authorization", "Bearer sk-"+tokenKey)
+		request.Header.Set("Content-Type", "application/json")
+		engine.ServeHTTP(httptest.NewRecorder(), request)
+	}
 	trafficaudit.Close()
 
 	// Read every file, so that a request finishing on the hour still counts.
@@ -273,16 +281,17 @@ func TestTrafficAuditRecordsRelayRequestWithMaskedCredentials(t *testing.T) {
 	for _, path := range paths {
 		data.WriteString(readFile(t, path))
 	}
-	scanner := bufio.NewScanner(strings.NewReader(data.String()))
-	scanner.Buffer(nil, 1<<20)
-	require.True(t, scanner.Scan())
-	line := scanner.Text()
-	assert.False(t, scanner.Scan(), "one record per client request")
-	assert.NotContains(t, line, tokenKey)
-	assert.NotContains(t, line, channelKey)
+	var records []auditRecord
+	for line := range strings.SplitSeq(strings.TrimSuffix(data.String(), "\n"), "\n") {
+		assert.NotContains(t, line, tokenKey)
+		assert.NotContains(t, line, channelKey)
+		var rec auditRecord
+		require.NoError(t, common.UnmarshalJsonStr(line, &rec))
+		records = append(records, rec)
+	}
+	require.Len(t, records, 2, "one record per client request")
 
-	var rec auditRecord
-	require.NoError(t, common.UnmarshalJsonStr(line, &rec))
+	rec := records[0]
 	assert.Equal(t, "gateway-request-1", rec.RequestID)
 	assert.Equal(t, 7, rec.UserID)
 	assert.Equal(t, 9, rec.TokenID)
@@ -290,8 +299,6 @@ func TestTrafficAuditRecordsRelayRequestWithMaskedCredentials(t *testing.T) {
 	assert.Equal(t, "abcd**********IJKL", rec.TokenKeyMasked)
 	assert.Equal(t, http.StatusOK, rec.Status)
 	assert.Equal(t, "Bearer sk-a**********IJKL", rec.ClientRequest.Headers["Authorization"])
-	assert.Equal(t, clientBody, rec.ClientRequest.Body.Text)
-	assert.Equal(t, upstreamSSE, rec.ClientResponse.Body.Text)
 	assert.Equal(t, []string{"azure-request-1"}, rec.UpstreamRequestIDs)
 
 	require.Len(t, rec.UpstreamCalls, 1)
@@ -302,6 +309,18 @@ func TestTrafficAuditRecordsRelayRequestWithMaskedCredentials(t *testing.T) {
 	assert.Equal(t, "azur**********6789", call.RequestHeaders["Api-Key"])
 	assert.Equal(t, upstreamBody, call.RequestBody.Text)
 	assert.Equal(t, http.StatusOK, call.Status)
-	assert.Equal(t, map[string]string{"apim-request-id": "azure-request-1"}, call.UpstreamRequestIDs)
+	assert.Equal(t, "azure-request-1", call.ResponseHeaders["Apim-Request-Id"])
 	assert.Equal(t, upstreamSSE, call.ResponseBody.Text)
+
+	// What the upstream call holds is not stored again on the client side.
+	assert.Equal(t, trafficaudit.Body{Size: len(clientBody), Omitted: trafficaudit.OmittedSentUpstream}, rec.ClientRequest.Body)
+	assert.Equal(t, trafficaudit.Body{Size: len(upstreamSSE), Omitted: trafficaudit.OmittedSameAsUpstream}, rec.ClientResponse.Body)
+	assert.Equal(t, map[string]string{common.RequestIdKey: "gateway-request-1"}, rec.ClientResponse.Headers)
+
+	rejected := records[1]
+	assert.Equal(t, http.StatusBadRequest, rejected.Status)
+	assert.Empty(t, rejected.UpstreamCalls)
+	assert.Equal(t, clientBody, rejected.ClientRequest.Body.Text)
+	assert.Equal(t, rejectedReply, rejected.ClientResponse.Body.Text)
+	assert.Equal(t, "application/json", rejected.ClientResponse.Headers["Content-Type"])
 }

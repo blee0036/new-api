@@ -7776,7 +7776,7 @@
     "Workspaces": "工作區",
     "Would this photo work as a phone wallpaper? Email the answer to alex@example.com, or call +14155550123 if anything is unclear.": "這張照片適合當手機桌布嗎？結果寄到我的信箱 xiaoming@example.com，有問題打 +886912345678。",
     "Write value to the target field": "把值寫入目標欄位",
-    "Writes every relay request in full to hourly files in the traffic-audit folder of the server log directory: the client request, each upstream request and response with its request ID, and the reply to the client. Tokens and keys are masked; prompts and outputs are kept as is, so restrict access to these files.": "將每個轉發請求完整寫入伺服器日誌目錄下 traffic-audit 資料夾中的每小時檔案，包括用戶端請求、每次上游請求和回應及其請求 ID，以及回傳給用戶端的內容。令牌和金鑰會遮罩，提示詞和輸出原樣保留，請限制這些檔案的存取權限。",
+    "Writes every relay request to hourly files in the traffic-audit folder of the server log directory: each upstream request and response in full with its request ID, the client's request headers, and the reply to the client without the headers and body it shares with the upstream response. The client's request body is kept only for requests that sent nothing upstream. Tokens and keys are masked; prompts and outputs are kept as is, so restrict access to these files.": "將每個轉發請求寫入伺服器日誌目錄下 traffic-audit 資料夾中的每小時檔案：每次上游請求和回應的完整內容及其請求 ID、用戶端的請求標頭，以及回傳給用戶端的內容（與上游回應相同的標頭和內文不再重複記錄）。用戶端請求內文只在請求沒有送往上游時記錄。令牌和金鑰會遮罩，提示詞和輸出原樣保留，請限制這些檔案的存取權限。",
     "x": "x",
     "xAI": "xAI",
     "Xinference": "Xinference",

@@ -7776,7 +7776,7 @@
     "Workspaces": "工作区",
     "Would this photo work as a phone wallpaper? Email the answer to alex@example.com, or call +14155550123 if anything is unclear.": "这张照片适合做手机壁纸吗？结果发到我的邮箱 zhangwei@example.com，有问题打 138 1234 5678。",
     "Write value to the target field": "把值写入目标字段",
-    "Writes every relay request in full to hourly files in the traffic-audit folder of the server log directory: the client request, each upstream request and response with its request ID, and the reply to the client. Tokens and keys are masked; prompts and outputs are kept as is, so restrict access to these files.": "将每个转发请求完整写入服务器日志目录下 traffic-audit 文件夹中的按小时文件，包括客户端请求、每次上游请求和响应及其请求 ID，以及返回给客户端的内容。令牌和密钥会脱敏，提示词和输出原样保留，请限制这些文件的访问权限。",
+    "Writes every relay request to hourly files in the traffic-audit folder of the server log directory: each upstream request and response in full with its request ID, the client's request headers, and the reply to the client without the headers and body it shares with the upstream response. The client's request body is kept only for requests that sent nothing upstream. Tokens and keys are masked; prompts and outputs are kept as is, so restrict access to these files.": "将每个转发请求写入服务器日志目录下 traffic-audit 文件夹中的按小时文件：每次上游请求和响应的完整内容及其请求 ID、客户端的请求头，以及返回给客户端的内容（与上游响应相同的头和正文不再重复记录）。客户端请求体只在请求没有发往上游时记录。令牌和密钥会脱敏，提示词和输出原样保留，请限制这些文件的访问权限。",
     "x": "x",
     "xAI": "xAI",
     "Xinference": "Xinference",

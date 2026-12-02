@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/base64"
 	"io"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -38,12 +39,20 @@ var upstreamRequestIDHeaders = []string{
 }
 
 // Body is a request or response body. Text holds it as is when it is UTF-8
-// and in base64 otherwise, so the record keeps every byte.
+// and in base64 otherwise, so the record keeps every byte. A client body the
+// upstream calls already hold has no text, and Omitted says why.
 type Body struct {
 	Size     int    `json:"size"`
 	Encoding string `json:"encoding,omitempty"`
-	Text     string `json:"text"`
+	Text     string `json:"text,omitempty"`
+	Omitted  string `json:"omitted,omitempty"`
 }
+
+// The reasons a client body is left out of the record.
+const (
+	OmittedSentUpstream   = "sent upstream"
+	OmittedSameAsUpstream = "same as upstream response"
+)
 
 func newBody(data []byte) *Body {
 	if utf8.Valid(data) {
@@ -52,6 +61,10 @@ func newBody(data []byte) *Body {
 	return &Body{Size: len(data), Encoding: "base64", Text: base64.StdEncoding.EncodeToString(data)}
 }
 
+// exchange is the client side of a request. To keep records small, it leaves
+// out what the upstream calls already hold: the request body once an upstream
+// request carried a body, and the reply's headers and body where they equal
+// those of the last upstream response.
 type exchange struct {
 	Headers   map[string]string `json:"headers"`
 	Body      *Body             `json:"body,omitempty"`
@@ -59,22 +72,25 @@ type exchange struct {
 }
 
 type upstreamRecord struct {
-	Attempt            int               `json:"attempt"`
-	ChannelID          int               `json:"channel_id"`
-	ChannelType        int               `json:"channel_type"`
-	ChannelName        string            `json:"channel_name,omitempty"`
-	UpstreamModel      string            `json:"upstream_model,omitempty"`
-	StartTime          string            `json:"start_time"`
-	DurationMs         int64             `json:"duration_ms"`
-	Method             string            `json:"method"`
-	URL                string            `json:"url"`
-	RequestHeaders     map[string]string `json:"request_headers"`
-	RequestBody        *Body             `json:"request_body,omitempty"`
-	Status             int               `json:"status,omitempty"`
-	ResponseHeaders    map[string]string `json:"response_headers,omitempty"`
-	UpstreamRequestIDs map[string]string `json:"upstream_request_ids,omitempty"`
-	ResponseBody       *Body             `json:"response_body,omitempty"`
-	Error              string            `json:"error,omitempty"`
+	Attempt         int               `json:"attempt"`
+	ChannelID       int               `json:"channel_id"`
+	ChannelType     int               `json:"channel_type"`
+	ChannelName     string            `json:"channel_name,omitempty"`
+	UpstreamModel   string            `json:"upstream_model,omitempty"`
+	StartTime       string            `json:"start_time"`
+	DurationMs      int64             `json:"duration_ms"`
+	Method          string            `json:"method"`
+	URL             string            `json:"url"`
+	RequestHeaders  map[string]string `json:"request_headers"`
+	RequestBody     *Body             `json:"request_body,omitempty"`
+	Status          int               `json:"status,omitempty"`
+	ResponseHeaders map[string]string `json:"response_headers,omitempty"`
+	ResponseBody    *Body             `json:"response_body,omitempty"`
+	Error           string            `json:"error,omitempty"`
+
+	// requestIDs are the values of the response's upstreamRequestIDHeaders,
+	// which the record lists once for all calls.
+	requestIDs []string
 }
 
 type record struct {
@@ -183,25 +199,45 @@ func (r *Recorder) Finish(c *gin.Context) {
 			BodyError: r.bodyError,
 		},
 		ClientResponse: exchange{Headers: maskedHeaders(c.Writer.Header())},
-		UpstreamCalls:  []upstreamRecord{},
 	}
-	if r.bodyError == "" {
+
+	r.mu.Lock()
+	calls := slices.Clone(r.calls)
+	r.mu.Unlock()
+	rec.UpstreamCalls = make([]upstreamRecord, len(calls))
+	sentBody := false
+	var lastResponse *upstreamRecord
+	for i, call := range calls {
+		rec.UpstreamCalls[i] = call.snapshot()
+		upstream := &rec.UpstreamCalls[i]
+		sentBody = sentBody || upstream.RequestBody != nil
+		if upstream.ResponseBody != nil {
+			lastResponse = upstream
+		}
+		for _, id := range upstream.requestIDs {
+			if !slices.Contains(rec.UpstreamRequestIDs, id) {
+				rec.UpstreamRequestIDs = append(rec.UpstreamRequestIDs, id)
+			}
+		}
+	}
+
+	switch {
+	case r.bodyError != "":
+	case sentBody:
+		rec.ClientRequest.Body = &Body{Size: len(r.requestBody), Omitted: OmittedSentUpstream}
+	default:
 		rec.ClientRequest.Body = newBody(r.requestBody)
 	}
 	r.response.mu.Lock()
 	rec.ClientResponse.Body = newBody(r.response.body.Bytes())
 	r.response.mu.Unlock()
-
-	r.mu.Lock()
-	calls := slices.Clone(r.calls)
-	r.mu.Unlock()
-	for _, call := range calls {
-		upstream := call.snapshot()
-		rec.UpstreamCalls = append(rec.UpstreamCalls, upstream)
-		for _, name := range upstreamRequestIDHeaders {
-			if id := upstream.UpstreamRequestIDs[strings.ToLower(name)]; id != "" && !slices.Contains(rec.UpstreamRequestIDs, id) {
-				rec.UpstreamRequestIDs = append(rec.UpstreamRequestIDs, id)
-			}
+	if lastResponse != nil {
+		maps.DeleteFunc(rec.ClientResponse.Headers, func(name, value string) bool {
+			upstreamValue, ok := lastResponse.ResponseHeaders[name]
+			return ok && upstreamValue == value
+		})
+		if *rec.ClientResponse.Body == *lastResponse.ResponseBody {
+			rec.ClientResponse.Body = &Body{Size: lastResponse.ResponseBody.Size, Omitted: OmittedSameAsUpstream}
 		}
 	}
 
@@ -335,16 +371,16 @@ func (u *UpstreamCall) Respond(resp *http.Response) {
 	if u == nil || resp == nil {
 		return
 	}
-	ids := make(map[string]string)
+	var ids []string
 	for _, name := range upstreamRequestIDHeaders {
 		if id := resp.Header.Get(name); id != "" {
-			ids[strings.ToLower(name)] = id
+			ids = append(ids, id)
 		}
 	}
 	u.mu.Lock()
 	u.record.Status = resp.StatusCode
 	u.record.ResponseHeaders = maskedHeaders(resp.Header)
-	u.record.UpstreamRequestIDs = ids
+	u.record.requestIDs = ids
 	u.answered = true
 	u.mu.Unlock()
 	if resp.Body != nil {
