@@ -754,6 +754,48 @@ func sumUsedQuota(logs *gorm.DB, startTimestamp, endTimestamp int64, modelName, 
 	return stat, nil
 }
 
+// UserNetQuota is the quota a user's consume logs charged minus the quota
+// their refund logs returned.
+type UserNetQuota struct {
+	Quota int64
+	// Username is a name the logs recorded. It is the only name left for a
+	// user whose account was hard-deleted.
+	Username string
+}
+
+// SumUserNetQuota returns the net quota of every user with consume or refund
+// logs created in [start, end), keyed by user ID.
+func SumUserNetQuota(ctx context.Context, start int64, end int64) (map[int]UserNetQuota, error) {
+	var rows []struct {
+		UserId      int
+		Type        int
+		QuotaSum    int64
+		LogUsername string
+	}
+	// ClickHouse aliases apply to the whole query, so these aliases do not
+	// shadow the quota and username columns.
+	err := LOG_DB.WithContext(ctx).Table("logs").
+		Select("user_id, type, COALESCE(SUM(quota), 0) AS quota_sum, MAX(username) AS log_username").
+		Where("created_at >= ? AND created_at < ? AND type IN ?", start, end, []int{LogTypeConsume, LogTypeRefund}).
+		Group("user_id, type").
+		Scan(&rows).Error
+	if err != nil {
+		return nil, err
+	}
+	quotas := make(map[int]UserNetQuota, len(rows))
+	for _, row := range rows {
+		quota := quotas[row.UserId]
+		if row.Type == LogTypeRefund {
+			quota.Quota -= row.QuotaSum
+		} else {
+			quota.Quota += row.QuotaSum
+		}
+		quota.Username = max(quota.Username, row.LogUsername)
+		quotas[row.UserId] = quota
+	}
+	return quotas, nil
+}
+
 func SumUsedToken(logType int, startTimestamp int64, endTimestamp int64, modelName string, username string, tokenName string) (token int) {
 	tx := LOG_DB.Table("logs").Select("COALESCE(sum(prompt_tokens), 0) + COALESCE(sum(completion_tokens), 0)")
 	if username != "" {

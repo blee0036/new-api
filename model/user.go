@@ -1,9 +1,11 @@
 package model
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -1289,6 +1291,33 @@ func GetUserUsedQuota(id int) (quota int, err error) {
 func GetUserEmail(id int) (email string, err error) {
 	err = DB.Model(&User{}).Where("id = ?", id).Select("email").Find(&email).Error
 	return email, err
+}
+
+// UserContact is a user's username and email address.
+type UserContact struct {
+	Id       int
+	Username string
+	Email    string
+}
+
+// GetUserContacts returns the contacts of the given users keyed by user ID.
+// Soft-deleted users are included; hard-deleted users are missing.
+func GetUserContacts(ctx context.Context, ids []int) (map[int]UserContact, error) {
+	contacts := make(map[int]UserContact, len(ids))
+	for chunk := range slices.Chunk(ids, 500) {
+		var users []UserContact
+		err := DB.WithContext(ctx).Unscoped().Model(&User{}).
+			Select("id", "username", "email").
+			Where("id IN ?", chunk).
+			Find(&users).Error
+		if err != nil {
+			return nil, err
+		}
+		for _, user := range users {
+			contacts[user.Id] = user
+		}
+	}
+	return contacts, nil
 }
 
 // GetUserGroup gets group from Redis first, falls back to DB if needed

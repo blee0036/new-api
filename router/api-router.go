@@ -314,6 +314,9 @@ func SetApiRouter(router *gin.Engine) {
 				tokenUsageRoute.GET("/", controller.GetTokenUsage)
 			}
 		}
+		// The monthly billing lists every user's email address, so it needs its
+		// own permission rather than log:read, and it is not cached or CORS-enabled.
+		handlePermissionRoute(apiRouter.Group("", middleware.DisableCache(), middleware.AdminAuth()), http.MethodGet, "/usage/monthly-billing", authz.UsageBillingRead, middleware.SearchRateLimit(), controller.GetMonthlyBilling)
 
 		redemptionRoute := apiRouter.Group("/redemption")
 		redemptionRoute.Use(middleware.AdminAuth())

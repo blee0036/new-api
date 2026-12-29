@@ -551,6 +551,7 @@
   "failed to query channels: %s": "查询渠道失败: %s",
   "failed to query log stat: %s": "查询日志统计失败: %s",
   "failed to query rpm/tpm stat: %s": "查询 rpm/tpm 统计失败: %s",
+  "failed to query the monthly billing: %s": "查询月度账单失败: %s",
   "failed to read TTS response body: %v": "读取 TTS 响应体失败: %v",
   "failed to read sync topics: %v": "读取节点同步状态失败: %v",
   "failed to read the balance for the quota reminder of user %d: %s": "读取用户 %d 的余额以判断余额提醒失败: %s",

@@ -157,7 +157,8 @@ func TestSetUserPermissionsStoresOnlyOverrides(t *testing.T) {
 		ResourceTaskPlugin: {
 			ActionBind: false,
 		},
-		ResourceAudit: {ActionRead: false},
+		ResourceAudit:        {ActionRead: false},
+		ResourceUsageBilling: {ActionRead: false},
 	}, ExplicitUserPermissions(42))
 	assert.Equal(t, PermissionsMap{
 		ResourceChannel: {
@@ -189,7 +190,8 @@ func TestSetUserPermissionsStoresOnlyOverrides(t *testing.T) {
 		ResourceTaskPlugin: {
 			ActionBind: false,
 		},
-		ResourceAudit: {ActionRead: false},
+		ResourceAudit:        {ActionRead: false},
+		ResourceUsageBilling: {ActionRead: false},
 	}, ExplicitUserPermissions(42))
 	assert.Empty(t, ExplicitUserOverrides(42))
 }
@@ -286,37 +288,57 @@ func TestCapabilitiesUseCatalogShape(t *testing.T) {
 	assert.False(t, capabilities[ResourceTaskPlugin][ActionBind])
 }
 
-func TestTaskPluginBindIsRootOnlyUntilGranted(t *testing.T) {
-	db := newAuthzTestDB(t)
-	require.NoError(t, Init(db))
+func TestRootOnlyPermissionsUntilGranted(t *testing.T) {
+	for _, tc := range []struct {
+		permission    Permission
+		resourceLabel string
+		actionLabel   string
+		description   string
+	}{
+		{TaskPluginBind, "Task Plugin", "Bind task plugins", "List registered task plugins and bind them when creating or editing task plugin channels."},
+		// The monthly billing lists every user's email address.
+		{UsageBillingRead, "Monthly Billing", "View monthly user billing", "View each user's daily spend for a calendar month, including email addresses."},
+	} {
+		t.Run(tc.permission.Resource, func(t *testing.T) {
+			db := newAuthzTestDB(t)
+			require.NoError(t, Init(db))
 
-	var bindAction *ActionDefinition
-	for _, resource := range Catalog() {
-		if resource.Resource != ResourceTaskPlugin {
-			continue
-		}
-		assert.Equal(t, "Task Plugin", resource.LabelKey)
-		for i := range resource.Actions {
-			if resource.Actions[i].Action == ActionBind {
-				bindAction = &resource.Actions[i]
+			var action *ActionDefinition
+			for _, resource := range Catalog() {
+				if resource.Resource != tc.permission.Resource {
+					continue
+				}
+				assert.Equal(t, tc.resourceLabel, resource.LabelKey)
+				for i := range resource.Actions {
+					if resource.Actions[i].Action == tc.permission.Action {
+						action = &resource.Actions[i]
+					}
+				}
 			}
-		}
+			require.NotNil(t, action)
+			assert.Equal(t, tc.actionLabel, action.LabelKey)
+			assert.Equal(t, tc.description, action.DescriptionKey)
+			assert.Empty(t, action.DefaultRoles)
+
+			assert.False(t, Can(2, common.RoleAdminUser, tc.permission))
+			assert.True(t, Can(1, common.RoleRootUser, tc.permission))
+
+			grant := PermissionsMap{tc.permission.Resource: {tc.permission.Action: true}}
+			require.NoError(t, SetUserPermissions(2, grant))
+			assert.True(t, Can(2, common.RoleAdminUser, tc.permission))
+			assert.False(t, Can(3, common.RoleAdminUser, tc.permission), "a grant to one administrator leaves the others without it")
+			require.NoError(t, ClearUserPermissions(2))
+			assert.False(t, Can(2, common.RoleAdminUser, tc.permission))
+
+			enforcer := currentEnforcer()
+			require.NotNil(t, enforcer)
+			_, err := enforcer.AddPolicy(RoleSubject(BuiltInRoleAdmin), tc.permission.Resource, tc.permission.Action, EffectAllow)
+			require.NoError(t, err)
+			assert.True(t, Can(2, common.RoleAdminUser, tc.permission))
+
+			_, err = enforcer.RemovePolicy(RoleSubject(BuiltInRoleAdmin), tc.permission.Resource, tc.permission.Action, EffectAllow)
+			require.NoError(t, err)
+			assert.False(t, Can(2, common.RoleAdminUser, tc.permission))
+		})
 	}
-	require.NotNil(t, bindAction)
-	assert.Equal(t, "Bind task plugins", bindAction.LabelKey)
-	assert.Equal(t, "List registered task plugins and bind them when creating or editing task plugin channels.", bindAction.DescriptionKey)
-	assert.Empty(t, bindAction.DefaultRoles)
-
-	assert.False(t, Can(2, common.RoleAdminUser, TaskPluginBind))
-	assert.True(t, Can(1, common.RoleRootUser, TaskPluginBind))
-
-	enforcer := currentEnforcer()
-	require.NotNil(t, enforcer)
-	_, err := enforcer.AddPolicy(RoleSubject(BuiltInRoleAdmin), ResourceTaskPlugin, ActionBind, EffectAllow)
-	require.NoError(t, err)
-	assert.True(t, Can(2, common.RoleAdminUser, TaskPluginBind))
-
-	_, err = enforcer.RemovePolicy(RoleSubject(BuiltInRoleAdmin), ResourceTaskPlugin, ActionBind, EffectAllow)
-	require.NoError(t, err)
-	assert.False(t, Can(2, common.RoleAdminUser, TaskPluginBind))
 }

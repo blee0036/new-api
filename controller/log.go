@@ -3,6 +3,7 @@ package controller
 import (
 	"net/http"
 	"strconv"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/i18n"
@@ -244,4 +245,24 @@ func GetLogsSelfStat(c *gin.Context) {
 		return
 	}
 	common.ApiSuccess(c, stat)
+}
+
+// GetMonthlyBilling returns each user's daily spend for the calendar month in
+// the month query parameter (YYYY-MM), with days in the server's time zone.
+func GetMonthlyBilling(c *gin.Context) {
+	monthStart, err := time.ParseInLocation("2006-01", c.Query("month"), time.Local)
+	if err != nil {
+		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("The month must be in YYYY-MM format"), gin.H{"code": "INVALID_MONTH"})
+		return
+	}
+	billing, err := service.GetMonthlyBilling(c.Request.Context(), monthStart)
+	if err != nil {
+		if c.Request.Context().Err() != nil {
+			return
+		}
+		common.SysError(common.LogText("failed to query the monthly billing: %s", err.Error()))
+		common.ApiErrorStatus(c, http.StatusInternalServerError, common.NewMessage("Failed to query statistics"))
+		return
+	}
+	common.ApiSuccess(c, billing)
 }

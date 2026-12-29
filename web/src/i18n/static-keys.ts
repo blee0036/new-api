@@ -756,6 +756,10 @@ export const STATIC_I18N_KEYS = [
   // Channel status audit events
   "View other accounts' audit logs",
   'View audit records from user and admin roles. Root records are always excluded.',
+  // Monthly billing permission (labels come from the backend permission catalog)
+  'Monthly Billing',
+  'View monthly user billing',
+  "View each user's daily spend for a calendar month, including email addresses.",
   'Updated channel status (ID: {{id}})',
   'Batch updated channel status ({{count}}/{{total}} changed)',
 
