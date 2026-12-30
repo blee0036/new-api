@@ -61,10 +61,14 @@ func ApplyGeminiImageConfigResponseFormatCompatibility(request *dto.GeminiChatRe
 	return sharedgemini.ApplyImageConfigResponseFormatCompatibility(request, modelName)
 }
 
+// ChatCompletionsRequestToResponsesRequest uses the default allow policy.
+// Use ConvertRequest to inspect omitted cache hints or reject lossy conversion.
 func ChatCompletionsRequestToResponsesRequest(req *dto.GeneralOpenAIRequest) (*dto.OpenAIResponsesRequest, error) {
 	return convertCompatRequest[dto.OpenAIResponsesRequest](context.Background(), nil, types.RelayFormatOpenAIResponses, req)
 }
 
+// ResponsesRequestToChatCompletionsRequest uses the default allow policy.
+// Use ConvertRequest to inspect omitted cache options or set a strict policy.
 func ResponsesRequestToChatCompletionsRequest(req *dto.OpenAIResponsesRequest) (*dto.GeneralOpenAIRequest, error) {
 	return convertCompatRequest[dto.GeneralOpenAIRequest](context.Background(), nil, types.RelayFormatOpenAI, req)
 }
