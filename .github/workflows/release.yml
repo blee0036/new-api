@@ -70,7 +70,8 @@ jobs:
 
   macos:
     name: macOS Release
-    runs-on: macos-latest
+    # Cross-compiled on Linux: GitHub-hosted macOS runners are not available.
+    runs-on: ubuntu-latest
     steps:
       - name: Checkout
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
@@ -101,11 +102,13 @@ jobs:
         with:
           go-version-file: go.mod
       - name: Build Backend
+        # Apple Silicon (arm64), the target the macos-latest runner built. Cross-compiling
+        # needs cgo off; gopsutil v4 reads CPU and memory on macOS without cgo.
         run: |
           go mod download
-          go build -pgo="$(go list -m -f '{{.Dir}}' github.com/MoeForge/moejs)/default.pgo" -ldflags "-X 'github.com/QuantumNous/new-api/common.Version=$VERSION'" -o new-api-macos-$VERSION
+          CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -pgo="$(go list -m -f '{{.Dir}}' github.com/MoeForge/moejs)/default.pgo" -ldflags "-X 'github.com/QuantumNous/new-api/common.Version=$VERSION'" -o new-api-macos-$VERSION
       - name: Generate checksums
-        run: shasum -a 256 new-api-macos-* > checksums-macos.txt
+        run: sha256sum new-api-macos-* > checksums-macos.txt
 
       - name: Release
         uses: softprops/action-gh-release@718ea10b132b3b2eba29c1007bb80653f286566b # v3.0.1
